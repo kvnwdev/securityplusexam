@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Domain {
+  GENERAL_SECURITY_CONCEPTS
+  THREATS_VULNERABILITIES_MITIGATIONS
+  SECURITY_ARCHITECTURE
+  SECURITY_OPERATIONS
+  SECURITY_PROGRAM_MANAGEMENT
+}
+
+enum QuestionType {
+  MULTIPLE_CHOICE
+  MULTIPLE_RESPONSE
+  DRAG_DROP
+  CLI_SIMULATION
+  NETWORK_DIAGRAM
+  SCENARIO_BASED
+}
+
+enum Difficulty {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+model Question {
+  id          String       @id @default(cuid())
+  content     String
+  type        QuestionType
+  domain      Domain
+  difficulty  Difficulty
+  weight      Float        @default(1.0)
+  options     String?      // JSON array for MC questions
+  correctAnswers String    // JSON array of correct answer indices/values
+  explanation String
+  tags        String?      // JSON array of topic tags
+  pbqConfig   String?      // JSON configuration for PBQ questions
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  
+  userAnswers UserAnswer[]
+  
+  @@map("questions")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String?  @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  sessions    ExamSession[]
+  answers     UserAnswer[]
+  progress    UserProgress[]
+  
+  @@map("users")
+}
+
+model ExamSession {
+  id          String    @id @default(cuid())
+  userId      String
+  mode        String    // "study" or "exam"
+  domain      Domain?   // null for full practice exams
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  score       Float?
+  timeSpent   Int?      // seconds
+  
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  answers     UserAnswer[]
+  
+  @@map("exam_sessions")
+}
+
+model UserAnswer {
+  id          String      @id @default(cuid())
+  userId      String
+  questionId  String
+  sessionId   String?
+  answer      String      // JSON array of selected answers
+  isCorrect   Boolean
+  timeSpent   Int?        // seconds
+  answeredAt  DateTime    @default(now())
+  
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  question    Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  session     ExamSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  
+  @@map("user_answers")
+}
+
+model UserProgress {
+  id           String   @id @default(cuid())
+  userId       String
+  questionId   String
+  domain       Domain
+  difficulty   Difficulty
+  stability    Float    @default(1.0)  // FSRS stability
+  retrievability Float @default(0.9)  // FSRS retrievability  
+  lastReviewed DateTime @default(now())
+  nextReview   DateTime @default(now())
+  reviewCount  Int      @default(0)
+  correctCount Int      @default(0)
+  
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, questionId])
+  @@map("user_progress")
+}

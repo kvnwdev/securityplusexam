@@ -1,0 +1,239 @@
+const CACHE_NAME = 'security-plus-v1'
+const STATIC_CACHE = 'security-plus-static-v1'
+const DYNAMIC_CACHE = 'security-plus-dynamic-v1'
+
+// Assets to cache on install
+const STATIC_ASSETS = [
+  '/',
+  '/manifest.json',
+  '/icons/icon-192x192.png',
+  '/icons/icon-512x512.png'
+]
+
+// API routes to cache
+const API_ROUTES = [
+  '/api/trpc/questions.getQuestions',
+  '/api/trpc/questions.getStats'
+]
+
+self.addEventListener('install', (event) => {
+  console.log('Service Worker installing...')
+  
+  event.waitUntil(
+    caches.open(STATIC_CACHE).then((cache) => {
+      console.log('Caching static assets...')
+      return cache.addAll(STATIC_ASSETS)
+    })
+  )
+})
+
+self.addEventListener('activate', (event) => {
+  console.log('Service Worker activating...')
+  
+  event.waitUntil(
+    caches.keys().then((cacheNames) => {
+      return Promise.all(
+        cacheNames
+          .filter((cacheName) => 
+            cacheName !== STATIC_CACHE && 
+            cacheName !== DYNAMIC_CACHE
+          )
+          .map((cacheName) => caches.delete(cacheName))
+      )
+    })
+  )
+})
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event
+  const url = new URL(request.url)
+
+  // Handle API requests
+  if (url.pathname.startsWith('/api/')) {
+    event.respondWith(
+      caches.open(DYNAMIC_CACHE).then((cache) => {
+        return fetch(request).then((networkResponse) => {
+          // Cache successful API responses
+          if (networkResponse.ok) {
+            cache.put(request, networkResponse.clone())
+          }
+          return networkResponse
+        }).catch(() => {
+          // Fallback to cache if network fails
+          return cache.match(request)
+        })
+      })
+    )
+    return
+  }
+
+  // Handle static assets
+  if (request.destination === 'image' || request.destination === 'font') {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse
+        }
+        
+        return fetch(request).then((networkResponse) => {
+          if (networkResponse.ok) {
+            const responseClone = networkResponse.clone()
+            caches.open(DYNAMIC_CACHE).then((cache) => {
+              cache.put(request, responseClone)
+            })
+          }
+          return networkResponse
+        })
+      })
+    )
+    return
+  }
+
+  // Handle page requests with network-first strategy
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).catch(() => {
+        return caches.match('/') // Fallback to cached index page
+      })
+    )
+    return
+  }
+
+  // Default: try cache first, then network
+  event.respondWith(
+    caches.match(request).then((cachedResponse) => {
+      return cachedResponse || fetch(request)
+    })
+  )
+})
+
+// Handle background sync for offline question submissions
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'background-sync-answers') {
+    event.waitUntil(
+      syncAnswers()
+    )
+  }
+})
+
+// Handle push notifications (for study reminders)
+self.addEventListener('push', (event) => {
+  const options = {
+    body: event.data ? event.data.text() : 'Time for your Security+ practice session!',
+    icon: '/icons/icon-192x192.png',
+    badge: '/icons/icon-72x72.png',
+    vibrate: [100, 50, 100],
+    data: {
+      dateOfArrival: Date.now(),
+      primaryKey: 1
+    },
+    actions: [
+      {
+        action: 'explore',
+        title: 'Start Practice',
+        icon: '/icons/icon-192x192.png'
+      },
+      {
+        action: 'close',
+        title: 'Close',
+        icon: '/icons/icon-192x192.png'
+      }
+    ]
+  }
+
+  event.waitUntil(
+    self.registration.showNotification('Security+ Practice Reminder', options)
+  )
+})
+
+// Handle notification clicks
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+
+  if (event.action === 'explore') {
+    event.waitUntil(
+      clients.openWindow('/')
+    )
+  }
+})
+
+// Sync offline answers when connection is restored
+async function syncAnswers() {
+  try {
+    // Get stored answers from IndexedDB
+    const answers = await getStoredAnswers()
+    
+    if (answers.length === 0) return
+
+    // Submit each answer
+    for (const answer of answers) {
+      try {
+        await fetch('/api/trpc/questions.submitAnswer', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(answer)
+        })
+        
+        // Remove from local storage after successful sync
+        await removeStoredAnswer(answer.id)
+      } catch (error) {
+        console.error('Failed to sync answer:', error)
+      }
+    }
+  } catch (error) {
+    console.error('Background sync failed:', error)
+  }
+}
+
+// Helper functions for IndexedDB operations
+async function getStoredAnswers() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('SecurityPlusDB', 1)
+    
+    request.onsuccess = () => {
+      const db = request.result
+      const transaction = db.transaction(['answers'], 'readonly')
+      const store = transaction.objectStore('answers')
+      const getAllRequest = store.getAll()
+      
+      getAllRequest.onsuccess = () => {
+        resolve(getAllRequest.result)
+      }
+      
+      getAllRequest.onerror = () => {
+        reject(getAllRequest.error)
+      }
+    }
+    
+    request.onerror = () => {
+      reject(request.error)
+    }
+  })
+}
+
+async function removeStoredAnswer(id) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('SecurityPlusDB', 1)
+    
+    request.onsuccess = () => {
+      const db = request.result
+      const transaction = db.transaction(['answers'], 'readwrite')
+      const store = transaction.objectStore('answers')
+      const deleteRequest = store.delete(id)
+      
+      deleteRequest.onsuccess = () => {
+        resolve()
+      }
+      
+      deleteRequest.onerror = () => {
+        reject(deleteRequest.error)
+      }
+    }
+    
+    request.onerror = () => {
+      reject(request.error)
+    }
+  })
+}
